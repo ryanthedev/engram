@@ -109,3 +109,79 @@ func TestReconcilerRejectsUnstampedFact(t *testing.T) {
 		t.Fatal("want an error for a fact with no content key")
 	}
 }
+
+// from stamps a fact with its source event and extractor version, as the
+// worker's stampFacts does before reconciling.
+func from(f memory.SemanticFact, event, version string) memory.SemanticFact {
+	f.SourceIDs = []string{event}
+	f.ExtractorVersion = version
+	return f
+}
+
+// many marks a fact as one value of a multi-valued predicate.
+func many(f memory.SemanticFact) memory.SemanticFact {
+	f.Cardinality = memory.CardinalityMany
+	return f
+}
+
+// TestReconcilerKeepsSiblingValues pins when a same-key head is a sibling
+// value rather than a predecessor (2026-11-08: 50 of 90 live supersessions
+// retired sibling values from the same event, version and valid time).
+func TestReconcilerKeepsSiblingValues(t *testing.T) {
+	rec := ingest.RuleReconciler{}
+	trailer := func(object string, at time.Time) memory.SemanticFact {
+		return fact("commit strategy", "defines_git_trailer", object, at)
+	}
+	tests := []struct {
+		name       string
+		fact       memory.SemanticFact
+		candidates []ingest.Candidate
+		wantKind   ingest.OpKind
+		wantPred   string
+	}{
+		{"same event, same version: a sibling → ADD",
+			from(trailer("Plan", t0), "e1", "v3"),
+			[]ingest.Candidate{live("c1", from(trailer("Phase", t0), "e1", "v3"))}, ingest.OpAdd, ""},
+		{"same event, later valid time: history narrated in one event → UPDATE",
+			from(trailer("Plan", t1), "e1", "v3"),
+			[]ingest.Candidate{live("c1", from(trailer("Phase", t0), "e1", "v3"))}, ingest.OpUpdate, "c1"},
+		{"same event, newer extractor version: a re-extraction → UPDATE",
+			from(trailer("Plan", t0), "e1", "v4"),
+			[]ingest.Candidate{live("c1", from(trailer("Phase", t0), "e1", "v3"))}, ingest.OpUpdate, "c1"},
+		{"different event: a real update → UPDATE",
+			from(fact("herderp", "version", "0.12.0", t1), "e2", "v3"),
+			[]ingest.Candidate{live("c1", from(fact("herderp", "version", "0.11.0", t0), "e1", "v3"))}, ingest.OpUpdate, "c1"},
+		{"sibling guard skips its sibling and still updates an older head from another event",
+			from(trailer("Plan", t1), "e2", "v3"),
+			[]ingest.Candidate{
+				live("old", from(trailer("Phase", t0), "e1", "v3")),
+				live("sib", from(trailer("Pre-Gate", t1), "e2", "v3")),
+			}, ingest.OpUpdate, "old"},
+		{"declared many, different event → ADD",
+			many(from(trailer("Plan", t1), "e2", "v3")),
+			[]ingest.Candidate{live("c1", from(trailer("Phase", t0), "e1", "v3"))}, ingest.OpAdd, ""},
+		{"declared many, same value already live → NOOP (content-key dedup)",
+			many(from(trailer("Phase", t1), "e2", "v3")),
+			[]ingest.Candidate{live("c1", from(trailer("Phase", t0), "e1", "v3"))}, ingest.OpNoop, ""},
+		{"declared many does not change retraction → INVALIDATE",
+			many(from(trailer("", t1), "e2", "v3")),
+			[]ingest.Candidate{live("c1", from(trailer("Phase", t0), "e1", "v3"))}, ingest.OpInvalidate, "c1"},
+		{"two live siblings, explicit one from another event → UPDATE the newest",
+			from(fact("svc", "status", "done", t2), "e3", "v3"),
+			[]ingest.Candidate{
+				live("a", from(fact("svc", "status", "blocked", t0), "e1", "v3")),
+				live("b", from(fact("svc", "status", "in review", t1), "e1", "v3")),
+			}, ingest.OpUpdate, "b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			op, err := rec.Reconcile(context.Background(), tt.fact, tt.candidates)
+			if err != nil {
+				t.Fatalf("Reconcile: %v", err)
+			}
+			if op.Kind != tt.wantKind || op.PredecessorID != tt.wantPred {
+				t.Fatalf("got %v/%q, want %v/%q", op.Kind, op.PredecessorID, tt.wantKind, tt.wantPred)
+			}
+		})
+	}
+}

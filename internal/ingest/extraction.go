@@ -41,6 +41,9 @@ type wireFact struct {
 	Object    string     `json:"object"`
 	Statement string     `json:"statement,omitempty"`
 	ValidAt   *time.Time `json:"valid_at,omitempty"`
+	// Cardinality is "one" (or absent) for a single-valued predicate and
+	// "many" when the predicate holds several values at once.
+	Cardinality string `json:"cardinality,omitempty"`
 }
 
 // ParseExtraction validates raw extractor output and converts it into
@@ -77,6 +80,13 @@ func ParseExtraction(raw []byte) ([]memory.SemanticFact, error) {
 			Predicate: strings.TrimSpace(wf.Predicate),
 			Object:    strings.TrimSpace(wf.Object),
 			Statement: strings.TrimSpace(wf.Statement),
+		}
+		switch c := strings.ToLower(strings.TrimSpace(wf.Cardinality)); c {
+		case "", "one":
+		case memory.CardinalityMany:
+			f.Cardinality = memory.CardinalityMany
+		default:
+			return nil, fmt.Errorf("%w: fact %d has cardinality %q (want \"one\" or \"many\")", ErrMalformed, i, wf.Cardinality)
 		}
 		if f.Statement == "" {
 			f.Statement = synthesizeStatement(f)

@@ -46,6 +46,11 @@ type Episodic struct {
 	DeadLetterReason string `json:"dead_letter_reason,omitempty"`
 }
 
+// CardinalityMany marks a SemanticFact as one of several values its
+// subject+predicate holds at once. Single-valued facts leave Cardinality
+// empty, so stored documents for them are unchanged.
+const CardinalityMany = "many"
+
 // SemanticFact is a T2 semantic record: one extracted fact, written
 // bi-temporally (D3) under the write protocol (D10/D11). Facts are never
 // hard-deleted; contradictions close the valid-time interval of the
@@ -72,6 +77,11 @@ type SemanticFact struct {
 	// ExtractorVersion identifies the extraction pipeline version; part of
 	// the ledger key (D13).
 	ExtractorVersion string `json:"extractor_version"`
+	// Cardinality is CardinalityMany when the extractor declared this fact
+	// one value of a predicate that holds several at once (a strategy's
+	// trailers, a project's entries). The reconciler never supersedes on a
+	// key match for such a fact. Empty means single-valued, the default.
+	Cardinality string `json:"cardinality,omitempty"`
 
 	// Tenancy / provenance fields (D16). SourceIDs carries the episodic
 	// event IDs this fact was extracted from (provenance-as-ACL seam, D6).

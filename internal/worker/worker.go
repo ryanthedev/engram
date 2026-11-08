@@ -619,7 +619,11 @@ func (w *Worker) insertHistorical(ctx context.Context, f memory.SemanticFact, do
 	// 1. Trim the CLOSED containing neighbor so intervals never overlap. A
 	// LIVE valid-time predecessor is concurrent divergence — the repair
 	// sweep owns converging that; never close a live fact from this path.
-	if pred != nil && pred.Fact.InvalidAt != nil && pred.Fact.InvalidAt.After(f.ValidAt) {
+	// A value declared "many" holds beside others and is no part of the
+	// key's timeline, so it is never trimmed here (a single-valued overlap
+	// hidden behind it is left to sweep rule (d), which skips such values).
+	if pred != nil && pred.Fact.Cardinality != memory.CardinalityMany &&
+		pred.Fact.InvalidAt != nil && pred.Fact.InvalidAt.After(f.ValidAt) {
 		if err := w.trimInterval(ctx, *pred, f.ValidAt); err != nil {
 			return fail(fmt.Errorf("late arrival %s: trimming valid-time predecessor %s: %w", docID, pred.ID, err))
 		}

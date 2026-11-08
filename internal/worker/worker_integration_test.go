@@ -375,3 +375,53 @@ func TestDW_2_8_LiveNeighborAwareCloseBound(t *testing.T) {
 		t.Fatalf("live heads after sweep = %+v, want only cid", heads)
 	}
 }
+
+// TestLiveSiblingAndManyValuesStayLive is the 2026-11-08 reconciler fix on
+// the real cluster: values one event asserts side by side under one key all
+// stay live (sibling guard), a later value declared "many" is added beside
+// them (and the strict semantic mapping accepts the cardinality field), and
+// a later single-valued fact still supersedes the newest value.
+func TestLiveSiblingAndManyValuesStayLive(t *testing.T) {
+	w, _, s, base, epIdx, semIdx := liveWorker(t, t.Name())
+	ctx := context.Background()
+	objects := func(heads []store.VersionedFact) map[string]bool {
+		out := map[string]bool{}
+		for _, h := range heads {
+			out[h.Fact.Object] = true
+		}
+		return out
+	}
+
+	evA := event("ev-sib-a", factLine("strategy", "defines_trailer", "Phase", tv0)+"\n"+factLine("strategy", "defines_trailer", "Plan", tv0))
+	appendAndRefresh(t, s, base, epIdx, evA)
+	if err := w.ProcessEvent(ctx, evA); err != nil {
+		t.Fatalf("ProcessEvent A: %v", err)
+	}
+	if got := objects(liveHeads(t, s, base, semIdx, "t1", "strategy", "defines_trailer")); len(got) != 2 || !got["Phase"] || !got["Plan"] {
+		t.Fatalf("after one event with two values, live = %v, want Phase and Plan", got)
+	}
+
+	evB := event("ev-sib-b", fmt.Sprintf("many: strategy | defines_trailer | Reviewed-by @ %s", tv1.Format(time.RFC3339)))
+	appendAndRefresh(t, s, base, epIdx, evB)
+	if err := w.ProcessEvent(ctx, evB); err != nil {
+		t.Fatalf("ProcessEvent B (many): %v", err)
+	}
+	heads := liveHeads(t, s, base, semIdx, "t1", "strategy", "defines_trailer")
+	if got := objects(heads); len(got) != 3 || !got["Reviewed-by"] {
+		t.Fatalf("after a many value, live = %v, want three values", got)
+	}
+	for _, h := range heads {
+		if h.Fact.Object == "Reviewed-by" && h.Fact.Cardinality != memory.CardinalityMany {
+			t.Fatalf("stored many fact lost its cardinality: %+v", h.Fact)
+		}
+	}
+
+	evC := event("ev-sib-c", factLine("strategy", "defines_trailer", "Co-Authored-By", tv2))
+	appendAndRefresh(t, s, base, epIdx, evC)
+	if err := w.ProcessEvent(ctx, evC); err != nil {
+		t.Fatalf("ProcessEvent C: %v", err)
+	}
+	if got := objects(liveHeads(t, s, base, semIdx, "t1", "strategy", "defines_trailer")); len(got) != 3 || got["Reviewed-by"] || !got["Co-Authored-By"] {
+		t.Fatalf("after a single-valued update, live = %v, want Reviewed-by replaced by Co-Authored-By", got)
+	}
+}

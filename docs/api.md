@@ -74,7 +74,7 @@ Address/token resolution: `-addr` → `$ENGRAM_ADDR` → `localhost:7070`; `-tok
 
 (`*` = required.) The CLI exposes **no `read` or `knowledge*` subcommands** — those are
 MCP-only / harvester-only surfaces. `ingest --text` accepts optional pipe-delimited
-`fact:`/`retract:`/`experience:` directive lines for deterministic fixtures.
+`fact:`/`many:`/`retract:`/`experience:` directive lines for deterministic fixtures (`many:` declares one value of a multi-valued predicate).
 
 ### Other binaries
 
