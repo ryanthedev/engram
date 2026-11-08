@@ -28,6 +28,10 @@ type fact struct {
 // reject a bare array, and every field is required (valid_at as nullable)
 // because strict mode rejects optional properties. parseFacts unwraps it
 // back to the array engramd expects.
+//
+// cardinality is a required non-null "one" | "many" string, unlike valid_at:
+// Gemini's structured output (agy) rejects null inside an enum (verified live
+// 2026-11-08: "enum[2]: cannot be empty").
 const factsSchema = `{"type":"object","additionalProperties":false,"required":["facts"],"properties":{"facts":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["subject","predicate","object","statement","valid_at","cardinality"],"properties":{"subject":{"type":"string"},"predicate":{"type":"string"},"object":{"type":"string"},"statement":{"type":"string"},"valid_at":{"type":["string","null"]},"cardinality":{"type":"string","enum":["one","many"]}}}}}}`
 
 // emptyFactArray is the legal "nothing durable here" response

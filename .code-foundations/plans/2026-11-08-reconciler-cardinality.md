@@ -34,7 +34,7 @@ Rule 3 (empty object means retraction) is unchanged.
 - `templates/semantic.json` gains `cardinality: keyword`.
 - `store.Apply` gains an additive mapping sync: for each existing tier index, it PUTs the template's properties that the live mapping lacks. It never changes an existing field.
 
-**Deploy:** engramd runs `store.Apply` at boot, so restarting engramd on the new build adds the field before the worker writes. Rebuild and restart the extract shim too (new schema). Writing a `many` fact against an index without the field fails the write (strict mapping) and the event retries until it dead-letters, so don't run a new shim against an old engramd.
+**Deploy:** engramd runs `store.Apply` at boot, so restarting engramd on the new build adds the field before its worker writes. Rebuild and restart the extract shim for the new schema. Either order is safe: an old engramd ignores the unknown `cardinality` field (plain `json.Unmarshal`), so a new shim against it only loses the signal until engramd restarts. How the compose `local-engramd-1` container picks up a new build (image rebuild or bind mount) wasn't checked.
 
 ## Timeline rules that assumed one value per key
 
@@ -72,3 +72,4 @@ Two places treated every fact under a subject + predicate as one timeline, which
 - Repairing the 64 facts already retired. A follow-up can reopen them; the Herdr mod's Health tab ("Longest supersede chains") finds them.
 - Paraphrased duplicates from one event now both stay live instead of one superseding the other. That's a small dedup regression in exchange for not losing true facts.
 - Per-value retraction of a `many` key: an empty object still retracts only the newest value.
+- Late-arrival successor selection still counts a `many` value as the bound: a late single-valued fact at t1, under a head at t3, with a `many` value at t2, lands closed at t2 instead of t3. Rule (d) only trims, so it stays short. Rare: it needs a late arrival onto a key that mixes single and `many` values.
