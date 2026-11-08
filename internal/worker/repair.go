@@ -274,6 +274,7 @@ func (s *Sweeper) sweepClosedOverlaps(ctx context.Context, rep *SweepReport) err
 		if err != nil {
 			return fmt.Errorf("worker: sweep reading chain %+v: %w", key, err)
 		}
+		versions = singleValued(versions)
 		sortByValidThenID(versions)
 		for i := range versions {
 			rec := versions[i]
@@ -297,6 +298,20 @@ func (s *Sweeper) sweepClosedOverlaps(ctx context.Context, rep *SweepReport) err
 		}
 	}
 	return nil
+}
+
+// singleValued drops the facts declared memory.CardinalityMany. Such a fact
+// never supersedes and holds its value beside others, so it is no part of
+// the key's one-value-at-a-time timeline: it can neither bound nor be
+// trimmed by another record there.
+func singleValued(versions []store.VersionedFact) []store.VersionedFact {
+	out := versions[:0:0]
+	for _, v := range versions {
+		if v.Fact.Cardinality != memory.CardinalityMany {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // firstAfter returns the first record after index i (in the (valid_at, id)

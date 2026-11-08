@@ -17,6 +17,9 @@ type fact struct {
 	Object    string `json:"object"`
 	Statement string `json:"statement,omitempty"`
 	ValidAt   string `json:"valid_at,omitempty"`
+	// Cardinality is "many" for one value of a multi-valued predicate, ""
+	// otherwise (engramd treats an absent value as single-valued).
+	Cardinality string `json:"cardinality,omitempty"`
 }
 
 // factsSchema is the JSON Schema every backend enforces through its CLI's
@@ -25,7 +28,11 @@ type fact struct {
 // reject a bare array, and every field is required (valid_at as nullable)
 // because strict mode rejects optional properties. parseFacts unwraps it
 // back to the array engramd expects.
-const factsSchema = `{"type":"object","additionalProperties":false,"required":["facts"],"properties":{"facts":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["subject","predicate","object","statement","valid_at"],"properties":{"subject":{"type":"string"},"predicate":{"type":"string"},"object":{"type":"string"},"statement":{"type":"string"},"valid_at":{"type":["string","null"]}}}}}}`
+//
+// cardinality is a required non-null "one" | "many" string, unlike valid_at:
+// Gemini's structured output (agy) rejects null inside an enum (verified live
+// 2026-11-08: "enum[2]: cannot be empty").
+const factsSchema = `{"type":"object","additionalProperties":false,"required":["facts"],"properties":{"facts":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["subject","predicate","object","statement","valid_at","cardinality"],"properties":{"subject":{"type":"string"},"predicate":{"type":"string"},"object":{"type":"string"},"statement":{"type":"string"},"valid_at":{"type":["string","null"]},"cardinality":{"type":"string","enum":["one","many"]}}}}}}`
 
 // emptyFactArray is the legal "nothing durable here" response
 // (internal/ingest/extraction.go treats "[]" as ErrNoFacts and completes the
@@ -63,6 +70,7 @@ func parseFacts(raw string) ([]fact, error) {
 	}
 	for i := range facts {
 		facts[i].ValidAt = normalizeValidAt(facts[i].ValidAt)
+		facts[i].Cardinality = normalizeCardinality(facts[i].Cardinality)
 	}
 	return facts, nil
 }
@@ -81,6 +89,16 @@ func normalizeValidAt(s string) string {
 	}
 	if t, err := time.Parse("2006-01-02", s); err == nil {
 		return t.Format(time.RFC3339)
+	}
+	return ""
+}
+
+// normalizeCardinality keeps "many" and drops everything else: "one" and
+// absent mean the same to engramd, and an unknown value would make it reject
+// the whole extraction as malformed.
+func normalizeCardinality(s string) string {
+	if strings.EqualFold(strings.TrimSpace(s), "many") {
+		return "many"
 	}
 	return ""
 }

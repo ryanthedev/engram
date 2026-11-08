@@ -164,3 +164,55 @@ func TestHTTPExtractorRejectsBadResponses(t *testing.T) {
 		})
 	}
 }
+
+// TestParseExtractionCardinality pins the optional cardinality field: absent
+// or "one" is single-valued (stored empty), "many" is kept, and anything
+// else is malformed LLM output rejected at the barricade.
+func TestParseExtractionCardinality(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		want    string
+		wantErr error
+	}{
+		{"absent → single-valued", `[{"subject":"s","predicate":"p","object":"o"}]`, "", nil},
+		{"one → single-valued", `[{"subject":"s","predicate":"p","object":"o","cardinality":"one"}]`, "", nil},
+		{"many → many", `[{"subject":"s","predicate":"p","object":"o","cardinality":"many"}]`, memory.CardinalityMany, nil},
+		{"case and space tolerated", `[{"subject":"s","predicate":"p","object":"o","cardinality":" Many "}]`, memory.CardinalityMany, nil},
+		{"null → single-valued", `[{"subject":"s","predicate":"p","object":"o","cardinality":null}]`, "", nil},
+		{"unknown value → malformed", `[{"subject":"s","predicate":"p","object":"o","cardinality":"several"}]`, "", ingest.ErrMalformed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			facts, err := ingest.ParseExtraction([]byte(tt.raw))
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseExtraction: %v", err)
+			}
+			if got := facts[0].Cardinality; got != tt.want {
+				t.Fatalf("Cardinality = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRuleExtractorManyDirective pins the fixture grammar for a multi-valued
+// fact: "many: s | p | o" is a fact declared CardinalityMany.
+func TestRuleExtractorManyDirective(t *testing.T) {
+	ev := memory.Episodic{EventID: "e1", Text: "many: strategy | defines_trailer | Phase\nfact: strategy | status | active"}
+	facts, err := (&ingest.RuleExtractor{}).Extract(context.Background(), []memory.Episodic{ev})
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	if len(facts) != 2 || facts[0].Cardinality != memory.CardinalityMany || facts[1].Cardinality != "" {
+		t.Fatalf("got %+v, want a many fact then a single-valued fact", facts)
+	}
+	if !ingest.IsFactDirectiveLine("many: a | b | c") || !ingest.ParseFactDirectiveLine("many: a | b | c") {
+		t.Fatal("many: is not recognized as a well-formed directive")
+	}
+}

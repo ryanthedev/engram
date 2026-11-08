@@ -194,3 +194,33 @@ func assertOverlapExists(t *testing.T, f *fakeStore, subject, predicate string) 
 	}
 	t.Fatal("seeded state is not overlapping; the regression precondition is wrong")
 }
+
+// TestRuleD_ManyValuesAreNotATimeline pins that rule (d) leaves multi-valued
+// facts alone (2026-11-08). A value declared "many" never supersedes
+// anything, so a later one is not the successor of an earlier closed value,
+// and a closed "many" value isn't bounded by a later value either: several
+// values legitimately cover the same instant.
+func TestRuleD_ManyValuesAreNotATimeline(t *testing.T) {
+	f := newFakeStore()
+	w, _ := newTestWorker(f, "v1")
+	ctx := context.Background()
+	many := func(m memory.SemanticFact) memory.SemanticFact { m.Cardinality = memory.CardinalityMany; return m }
+
+	f.seedFact("ana", closedFact("ana", tv0, tv3))       // single value, closed at tv3
+	f.seedFact("eve", many(liveFact("eve", tv1)))        // a many value inside ana's interval
+	f.seedFact("bob", many(closedFact("bob", tv1, tv3))) // a closed many value
+	f.seedFact("cid", many(liveFact("cid", tv2)))        // a later many value inside bob's interval
+
+	rep, err := (&worker.Sweeper{Store: f, Worker: w, Logger: quietLogger}).Sweep(ctx)
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if rep.OverlapsTrimmed != 0 {
+		t.Errorf("OverlapsTrimmed = %d, want 0", rep.OverlapsTrimmed)
+	}
+	for id, want := range map[string]time.Time{"ana": tv3, "bob": tv3} {
+		if got := f.allFacts()[id].InvalidAt; got == nil || !got.Equal(want) {
+			t.Errorf("%s.invalid_at = %v, want untouched %v", id, got, want)
+		}
+	}
+}

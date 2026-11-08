@@ -13,7 +13,9 @@ import (
 
 // ApplyResult reports what one Apply run did per resource: "created" for new
 // resources, "applied" for idempotent re-PUTs of definitions (templates and
-// pipeline PUTs are upserts), "unchanged" for indices that already exist.
+// pipeline PUTs are upserts), "mapped" for an existing index that gained
+// fields its template added since it was created, and "unchanged" for an
+// index already up to date.
 type ApplyResult struct {
 	// Actions maps resource name → action taken.
 	Actions map[string]string
@@ -25,7 +27,7 @@ type ApplyResult struct {
 // a pure no-op re-application — the DW-0.4 idempotency contract).
 func (r ApplyResult) Changed() bool {
 	for _, a := range r.Actions {
-		if a == "created" {
+		if a == "created" || a == "mapped" {
 			return true
 		}
 	}
@@ -75,14 +77,120 @@ func Apply(ctx context.Context, client *http.Client, baseURL string) (ApplyResul
 		res.Actions[s.name] = "applied"
 	}
 
-	for _, idx := range []string{EpisodicIndex, SemanticIndex, LedgerIndex, AuthTokenIndex, ACLEdgesIndex, KnowledgeCollectionsIndex} {
-		action, err := ensureIndex(ctx, client, base, idx, nil)
+	for _, idx := range []struct {
+		name     string
+		template []byte
+	}{
+		{EpisodicIndex, EpisodicTemplateJSON},
+		{SemanticIndex, SemanticTemplateJSON},
+		{LedgerIndex, LedgerTemplateJSON},
+		{AuthTokenIndex, AuthTokenTemplateJSON},
+		{ACLEdgesIndex, ACLEdgesTemplateJSON},
+		{KnowledgeCollectionsIndex, KnowledgeCollectionsTemplateJSON},
+	} {
+		action, err := ensureMappedIndex(ctx, client, base, idx.name, idx.template)
 		if err != nil {
 			return res, err
 		}
-		res.Actions[idx] = action
+		res.Actions[idx.name] = action
 	}
 	return res, nil
+}
+
+// ensureMappedIndex is ensureIndex for a template-backed index that may
+// already exist: a new index inherits the template whole, and an existing
+// one gains any top-level fields the template has added since it was created
+// (see syncMapping). It reports "created", "mapped" or "unchanged".
+func ensureMappedIndex(ctx context.Context, client *http.Client, base, index string, template []byte) (string, error) {
+	action, err := ensureIndex(ctx, client, base, index, nil)
+	if err != nil || action != "unchanged" {
+		return action, err
+	}
+	added, err := syncMapping(ctx, client, base, index, template)
+	if err != nil {
+		return "", err
+	}
+	if added > 0 {
+		return "mapped", nil
+	}
+	return "unchanged", nil
+}
+
+// syncMapping adds to an existing index the top-level fields its index
+// template declares but the live mapping lacks, and returns how many it
+// added. It is additive only: it never sends a field the index already has,
+// so it can't change a field's type or parameters. Tier indices are
+// "dynamic": "strict", so without this a field added to a template rejects
+// every write to an index created before the change.
+func syncMapping(ctx context.Context, client *http.Client, base, index string, template []byte) (int, error) {
+	var tmpl struct {
+		Template struct {
+			Mappings struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			} `json:"mappings"`
+		} `json:"template"`
+	}
+	if err := json.Unmarshal(template, &tmpl); err != nil {
+		return 0, fmt.Errorf("store: parsing template for %s: %w", index, err)
+	}
+	want := tmpl.Template.Mappings.Properties
+	if len(want) == 0 {
+		return 0, nil
+	}
+	have, err := liveProperties(ctx, client, base, index)
+	if err != nil {
+		return 0, err
+	}
+	missing := map[string]json.RawMessage{}
+	for name, def := range want {
+		if _, ok := have[name]; !ok {
+			missing[name] = def
+		}
+	}
+	if len(missing) == 0 {
+		return 0, nil
+	}
+	body, err := json.Marshal(map[string]any{"properties": missing})
+	if err != nil {
+		return 0, err
+	}
+	if err := do(ctx, client, http.MethodPut, base+"/"+index+"/_mapping", body); err != nil {
+		return 0, fmt.Errorf("store: adding fields to %s: %w", index, err)
+	}
+	return len(missing), nil
+}
+
+// liveProperties returns the top-level mapped fields of index (or of the
+// index an alias points at).
+func liveProperties(ctx context.Context, client *http.Client, base, index string) (map[string]json.RawMessage, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/"+index+"/_mapping", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("store: reading mapping of %s: %w", index, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return nil, fmt.Errorf("store: reading mapping of %s returned %s: %s", index, resp.Status, string(b))
+	}
+	var byIndex map[string]struct {
+		Mappings struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		} `json:"mappings"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&byIndex); err != nil {
+		return nil, fmt.Errorf("store: decoding mapping of %s: %w", index, err)
+	}
+	props := map[string]json.RawMessage{}
+	for _, m := range byIndex {
+		for k, v := range m.Mappings.Properties {
+			props[k] = v
+		}
+	}
+	return props, nil
 }
 
 // ensureIndex idempotently creates index if absent, inheriting whatever
@@ -130,19 +238,20 @@ func ensureIndex(ctx context.Context, client *http.Client, base, index string, b
 func (s *OpenSearchStore) EnsureIndices(ctx context.Context) (map[string]string, error) {
 	base := strings.TrimRight(s.baseURL, "/")
 	configured := []struct {
-		name   string
-		prefix string
+		name     string
+		prefix   string
+		template []byte
 	}{
-		{s.episodicIndex, EpisodicTemplateName},
-		{s.semanticIndex, SemanticTemplateName},
-		{s.ledgerIndex, LedgerTemplateName},
+		{s.episodicIndex, EpisodicTemplateName, EpisodicTemplateJSON},
+		{s.semanticIndex, SemanticTemplateName, SemanticTemplateJSON},
+		{s.ledgerIndex, LedgerTemplateName, LedgerTemplateJSON},
 	}
 	actions := make(map[string]string, len(configured))
 	for _, c := range configured {
 		if !strings.HasPrefix(c.name, c.prefix) {
 			return actions, fmt.Errorf("store: configured index %q does not match template pattern %q* — it would inherit the wrong mapping; rename it to start with %q", c.name, c.prefix, c.prefix)
 		}
-		action, err := ensureIndex(ctx, s.client, base, c.name, nil)
+		action, err := ensureMappedIndex(ctx, s.client, base, c.name, c.template)
 		if err != nil {
 			return actions, err
 		}

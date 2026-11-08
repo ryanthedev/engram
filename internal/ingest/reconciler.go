@@ -21,8 +21,24 @@ import (
 //     same subject+predicate, or NOOP when nothing is live to retract —
 //     retraction of nothing asserts nothing and must not be indexed.
 //  4. A live head for the same subject+predicate with a different object →
-//     UPDATE (supersede it).
+//     UPDATE (supersede it), except in the two cases below, which ADD.
 //  5. Otherwise → ADD.
+//
+// Rule 4's exceptions (2026-11-08: 50 of the 90 supersessions in the live
+// store had retired true sibling values):
+//
+// Sibling guard: a same-key fact from the same source event, under the same
+// extractor version, with the same valid time, is a sibling value, never a
+// predecessor, and is skipped when choosing the head. One event can't
+// correct a value it asserts for the same moment (the extraction prompt
+// emits only the corrected fact), so such a match means the predicate holds
+// several values. One event narrating history (owner ana from March 2, bob
+// from March 3) differs in valid time and still supersedes (DW-2.7), and so
+// does a re-extraction under a newer extractor version.
+//
+// Declared cardinality: a fact marked memory.CardinalityMany is one of
+// several values, so it never supersedes on a key match. Only the incoming
+// fact's declaration counts; a stored head can't veto an update.
 //
 // The live head is the live same-subject+predicate candidate with the
 // greatest (valid_at, content_key, id) — a total order, so head selection is
@@ -57,7 +73,7 @@ func (RuleReconciler) Reconcile(_ context.Context, fact memory.SemanticFact, can
 		if c.Fact.ContentKey == fact.ContentKey {
 			return Op{Kind: OpNoop}, nil
 		}
-		if c.Fact.Subject == fact.Subject && c.Fact.Predicate == fact.Predicate && laterHead(c, head) {
+		if c.Fact.Subject == fact.Subject && c.Fact.Predicate == fact.Predicate && !isSibling(c.Fact, fact) && laterHead(c, head) {
 			head = c
 		}
 	}
@@ -68,11 +84,29 @@ func (RuleReconciler) Reconcile(_ context.Context, fact memory.SemanticFact, can
 			return Op{Kind: OpNoop}, nil
 		}
 		return Op{Kind: OpInvalidate, PredecessorID: head.ID}, nil
-	case head != nil: // rule 4
+	case head != nil && fact.Cardinality != memory.CardinalityMany: // rule 4 (4a applied in head selection)
 		return Op{Kind: OpUpdate, PredecessorID: head.ID}, nil
 	default: // rule 5
 		return Op{Kind: OpAdd}, nil
 	}
+}
+
+// isSibling reports whether stored and incoming were extracted from the same
+// source event by the same extractor version for the same valid time (rule
+// 4a): values one event asserted side by side, which can't supersede each
+// other.
+func isSibling(stored, incoming memory.SemanticFact) bool {
+	if stored.ExtractorVersion != incoming.ExtractorVersion || !stored.ValidAt.Equal(incoming.ValidAt) {
+		return false
+	}
+	for _, a := range stored.SourceIDs {
+		for _, b := range incoming.SourceIDs {
+			if a == b {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isLive reports whether f is currently open on both time axes.

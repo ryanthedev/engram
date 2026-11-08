@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -167,5 +168,28 @@ func TestExtractArraySubstring(t *testing.T) {
 				t.Fatalf("extractArraySubstring(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestParseFactsCarriesCardinality: the schema lets a backend mark a fact
+// "many" (one value of a multi-valued predicate); the shim passes that
+// through and, like valid_at, drops a value engramd would reject instead of
+// failing the whole extraction.
+func TestParseFactsCarriesCardinality(t *testing.T) {
+	facts, err := parseFacts(`{"facts":[` +
+		`{"subject":"s","predicate":"p","object":"a","statement":"x","valid_at":null,"cardinality":"many"},` +
+		`{"subject":"s","predicate":"q","object":"b","statement":"x","valid_at":null,"cardinality":null},` +
+		`{"subject":"s","predicate":"r","object":"c","statement":"x","valid_at":null,"cardinality":"Several"}]}`)
+	if err != nil {
+		t.Fatalf("parseFacts: %v", err)
+	}
+	if got := []string{facts[0].Cardinality, facts[1].Cardinality, facts[2].Cardinality}; got[0] != "many" || got[1] != "" || got[2] != "" {
+		t.Fatalf("cardinalities = %q, want [many '' '']", got)
+	}
+	if out := marshalFacts(facts[:1]); !strings.Contains(out, `"cardinality":"many"`) {
+		t.Fatalf("marshalled fact lost its cardinality: %s", out)
+	}
+	if !strings.Contains(factsSchema, `"cardinality"`) {
+		t.Fatal("factsSchema must list cardinality: additionalProperties is false, so a backend can't emit it otherwise")
 	}
 }

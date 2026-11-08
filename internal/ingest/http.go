@@ -16,7 +16,9 @@ import (
 // extractionSystemPrompt instructs the cheap model to emit the wire shape
 // ParseExtraction validates. Most of it exists for RuleReconciler: a fact
 // supersedes another only on an exact subject+predicate match, so the model
-// has to name subjects consistently and use predicates that hold one value.
+// has to name subjects consistently, prefer predicates that hold one value,
+// and mark the ones that hold several as "cardinality":"many" (2026-11-08)
+// so their values are kept side by side.
 // Before this guidance (2026-10-25), ~3,000 facts carried 2,188 distinct
 // predicates and only 2% ever superseded anything.
 const extractionSystemPrompt = `You extract durable facts from an agent's memory events for a long-lived personal memory store.
@@ -30,7 +32,8 @@ What to extract:
 
 How to write each fact:
 - subject: the specific thing the fact is about (a project, tool, command, flag, file, service or person), by its shortest unambiguous name, written the same way every time: "engram", never "Engram" or "the engram project". Call the person whose memory this is "user", whatever name the event uses for them.
-- predicate: snake_case, naming the attribute the object fills. Each subject+predicate pair holds exactly ONE current value, and a new fact with the same pair replaces the old one. So write "preferred_shell" or "default_k", not a bare verb like "prefers", "uses", "is" or "has" that could take many objects. For a relation with several values, make the predicate specific ("requires_card_on_file") or put the whole list in one object. Reuse common predicates such as status, version, default_<setting>, located_at, caused_by and fixed_by rather than inventing near-synonyms.
+- predicate: snake_case, naming the attribute the object fills. Prefer a single-valued predicate: one that holds ONE current value per subject, so a later fact with the same subject+predicate replaces the old one. Write "preferred_shell" or "default_k", not a bare verb like "prefers", "uses", "is" or "has". Reuse common predicates such as status, version, default_<setting>, located_at, caused_by and fixed_by rather than inventing near-synonyms.
+- cardinality: "many" when the predicate genuinely holds several values at the same time (the trailers a commit strategy defines, the entries a project contains, the APIs a tool supports). Emit one fact per value, each with "cardinality":"many", so a new value is added beside the others instead of replacing them. Never pack a list into one object. Omit it, or write "one", for a single-valued predicate.
 - object: the value, short and specific. Use an empty string only to retract: the event says the fact no longer holds and gives no replacement.
 - statement: one self-contained sentence that makes sense without the event. Here, name people as the event does ("Ryan prefers zsh", not "user prefers zsh") so the sentence stays searchable by name.
 - valid_at: when the fact became true, as an RFC 3339 timestamp, if the event says; otherwise omit it (it defaults to the event's time).
@@ -43,8 +46,14 @@ Correction: memory_search graph expansion is no longer on by default. Since 2026
 </event>
 [{"subject":"engram memory_search","predicate":"default_graph_expansion","object":"off; runs only with expand=true","statement":"engram memory_search runs graph expansion only when expand=true.","valid_at":"2026-10-23T00:00:00Z"},{"subject":"engram memory_search","predicate":"default_k","object":"10","statement":"engram memory_search returns 10 hits by default."}]
 
+Example with a multi-valued predicate:
+<event id="e2" kind="note" at="2026-10-24T09:00:00Z">
+Our commit trailers are Phase and Plan.
+</event>
+[{"subject":"commit message strategy","predicate":"defines_git_trailer","object":"Phase","statement":"The commit message strategy defines a Phase git trailer.","cardinality":"many"},{"subject":"commit message strategy","predicate":"defines_git_trailer","object":"Plan","statement":"The commit message strategy defines a Plan git trailer.","cardinality":"many"}]
+
 Return ONLY a JSON array (no prose, no code fences) of objects:
-{"subject": string, "predicate": string, "object": string, "statement": string, "valid_at": RFC3339 timestamp or omit}.
+{"subject": string, "predicate": string, "object": string, "statement": string, "valid_at": RFC3339 timestamp or omit, "cardinality": "one" or "many", or omit}.
 An endpoint that enforces a response schema may ask for the same array wrapped as {"facts": [...]}.`
 
 // HTTPExtractor is the real cheap-model Extractor: it calls an

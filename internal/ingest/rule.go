@@ -18,6 +18,7 @@ import (
 // real validation. Directive syntax, one per line:
 //
 //	fact: subject | predicate | object [@ RFC3339 valid_at]
+//	many: subject | predicate | object [@ RFC3339 valid_at]  (cardinality "many")
 //	retract: subject | predicate [@ RFC3339 valid_at]
 //	!malformed        → the payload becomes non-JSON garbage
 //
@@ -66,6 +67,11 @@ func synthesizeWire(events []memory.Episodic) (raw []byte, textLen, factCount in
 				if wf, ok := parseDirective(strings.TrimPrefix(line, "fact:"), 3); ok {
 					wire = append(wire, wf)
 				}
+			case strings.HasPrefix(line, "many:"):
+				if wf, ok := parseDirective(strings.TrimPrefix(line, "many:"), 3); ok {
+					wf.Cardinality = memory.CardinalityMany
+					wire = append(wire, wf)
+				}
 			case strings.HasPrefix(line, "retract:"):
 				if wf, ok := parseDirective(strings.TrimPrefix(line, "retract:"), 2); ok {
 					wf.Object = ""
@@ -87,10 +93,10 @@ func synthesizeWire(events []memory.Episodic) (raw []byte, textLen, factCount in
 // factDirectivePrefixes are the recognized fact-extraction directive
 // prefixes, in the order checked. Kept unexported: callers use
 // IsFactDirectiveLine rather than matching prefixes themselves.
-var factDirectivePrefixes = []string{"fact:", "retract:"}
+var factDirectivePrefixes = []string{"fact:", "many:", "retract:"}
 
 // IsFactDirectiveLine reports whether the trimmed line starts with a
-// fact:/retract: directive prefix. It lets a caller outside this package
+// fact:/many:/retract: directive prefix. It lets a caller outside this package
 // (e.g. the CLI ingest advisory in internal/cli) detect a directive-looking
 // line without duplicating the grammar — pair with ParseFactDirectiveLine to
 // tell a well-formed directive from a malformed one.
@@ -115,6 +121,9 @@ func ParseFactDirectiveLine(line string) bool {
 	switch {
 	case strings.HasPrefix(line, "fact:"):
 		_, ok := parseDirective(strings.TrimPrefix(line, "fact:"), 3)
+		return ok
+	case strings.HasPrefix(line, "many:"):
+		_, ok := parseDirective(strings.TrimPrefix(line, "many:"), 3)
 		return ok
 	case strings.HasPrefix(line, "retract:"):
 		_, ok := parseDirective(strings.TrimPrefix(line, "retract:"), 2)

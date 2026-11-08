@@ -817,3 +817,22 @@ func TestDW_2_8_LateArrivalBoundedIntervalPredecessorUntouched(t *testing.T) {
 		t.Fatal("sweep closed the predecessor of a late arrival")
 	}
 }
+
+// TestLateArrivalLeavesManyValuesUntouched: a late single-valued fact trims
+// the closed record whose interval contains it, but never a value declared
+// "many", which holds beside others and is no part of the key's timeline
+// (2026-11-08).
+func TestLateArrivalLeavesManyValuesUntouched(t *testing.T) {
+	f := newFakeStore()
+	w, _ := newTestWorker(f, "v1")
+	bob := closedFact("bob", tv0, tv3)
+	bob.Cardinality = memory.CardinalityMany
+	f.seedFact("bob", bob)                  // a closed many value covering tv0..tv3
+	f.seedFact("cid", liveFact("cid", tv3)) // the live head
+
+	mustProcess(t, f, w, event("ev-late", factLine("svc", "owner", "eve", tv1))) // late arrival inside bob's interval
+
+	if got := f.allFacts()["bob"].InvalidAt; got == nil || !got.Equal(tv3) {
+		t.Fatalf("bob.invalid_at = %v, want untouched %v", got, tv3)
+	}
+}
