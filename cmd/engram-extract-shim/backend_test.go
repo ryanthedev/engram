@@ -27,7 +27,7 @@ func TestDW_1_4_ShellMetacharactersPassedInert(t *testing.T) {
 	// research's tested CLI behavior), so the dirty text is a contiguous
 	// substring of that one element rather than the whole element.
 	t.Run("agy", func(t *testing.T) {
-		args := agyBackend{}.args("sys", dirtyEventText)
+		args := agyBackend{}.args("sys", dirtyEventText, factsSchema)
 		assertOpaqueSubstringInOneArg(t, args, dirtyEventText)
 	})
 	t.Run("codex", func(t *testing.T) {
@@ -37,11 +37,11 @@ func TestDW_1_4_ShellMetacharactersPassedInert(t *testing.T) {
 	// claude has a true system/user split (--system-prompt), so each prompt
 	// is its own whole argv element.
 	t.Run("claude user prompt", func(t *testing.T) {
-		args := claudeBackend{}.args("sys", dirtyEventText)
+		args := claudeBackend{}.args("sys", dirtyEventText, factsSchema)
 		assertExactSingleArg(t, args, dirtyEventText)
 	})
 	t.Run("claude system prompt", func(t *testing.T) {
-		args := claudeBackend{}.args(dirtyEventText, "user")
+		args := claudeBackend{}.args(dirtyEventText, "user", factsSchema)
 		assertExactSingleArg(t, args, dirtyEventText)
 	})
 }
@@ -273,11 +273,11 @@ func TestBackendsRunIsolatedWithSchema(t *testing.T) {
 		args []string
 		want [][]string // each a contiguous run of argv elements
 	}{
-		{"claude", claudeBackend{}.args("sys", "user"), [][]string{
+		{"claude", claudeBackend{}.args("sys", "user", factsSchema), [][]string{
 			{"--tools", ""}, {"--strict-mcp-config"}, {"--setting-sources", ""}, {"--no-session-persistence"},
 			{"--json-schema", factsSchema}, {"--output-format", "json"},
 		}},
-		{"agy", agyBackend{}.args("sys", "user"), [][]string{
+		{"agy", agyBackend{}.args("sys", "user", factsSchema), [][]string{
 			{"--sandbox"}, {"--disable-slash-commands"}, {"--json-schema", factsSchema}, {"--output-format", "json"},
 		}},
 		{"codex", codexBackend{}.args("sys", "user", "/tmp/schema.json", "/tmp/out.json"), [][]string{

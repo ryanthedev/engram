@@ -58,6 +58,17 @@ type ensembleBackend struct {
 	Judge Backend
 }
 
+// RunSchema implements SchemaBackend for a caller's own schema (a judge, not
+// an extraction): there's nothing to reconcile, so it goes to the judge
+// model alone instead of fanning out to the extraction legs.
+func (e ensembleBackend) RunSchema(ctx context.Context, systemPrompt, userPrompt, schema string) (string, error) {
+	sb, ok := e.Judge.(SchemaBackend)
+	if !ok {
+		return "", fmt.Errorf("%w: ensemble judge backend can't enforce a custom schema", ErrBackendUnavailable)
+	}
+	return sb.RunSchema(ctx, systemPrompt, userPrompt, schema)
+}
+
 // Run implements Backend: fan out to Agy and Codex concurrently, reconcile
 // their candidate sets with Judge, and return the judge's canonical JSON
 // fact array — falling back per the degrade-never-crash rules in

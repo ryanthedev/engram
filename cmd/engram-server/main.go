@@ -76,6 +76,9 @@ func main() {
 	prunePhi := flag.Float64("prune-phi-max", 0.2, "experience prune: soft-expire admitted experiences with utility <= this")
 	pruneRetrievalMax := flag.Int("prune-retrieval-max", 0, "experience prune: only soft-expire experiences with retrieval_count <= this")
 	pruneInterval := flag.Duration("prune-interval", 5*time.Minute, "experience utility-prune cadence")
+	reconcileJudgeURL := flag.String("reconcile-judge-url", "", "OpenAI-compatible endpoint for the key judge that lets a paraphrased key (e.g. install_path vs located_at) join an existing key and supersede it; empty keeps exact-and-normalized key matching only (fail-safe: any judge failure keeps the extracted key)")
+	reconcileJudgeModel := flag.String("reconcile-judge-model", "gpt-4o-mini", "key judge model id")
+	reconcileJudgeTimeout := flag.Duration("reconcile-judge-timeout", 60*time.Second, "per-call timeout for the key judge (a CLI-backed shim takes several seconds)")
 	graphJudgeURL := flag.String("graph-judge-url", "", "OpenAI-compatible dedup tie-break judge endpoint; empty uses the deterministic rule judge (fail-safe either way)")
 	graphJudgeModel := flag.String("graph-judge-model", "gpt-4o-mini", "graph dedup judge model id")
 	graphExpandDepth := flag.Int("graph-expand-depth", graph.MaxDepth, "graph connect-the-dots expansion depth (<=2, D8)")
@@ -176,6 +179,11 @@ func main() {
 		MaxAttempts:      *maxAttempts,
 		Workers:          *workers,
 	}, slog.Default())
+	if *reconcileJudgeURL != "" {
+		judge := ingest.NewHTTPKeyJudge(&http.Client{Timeout: *reconcileJudgeTimeout}, *reconcileJudgeURL, *reconcileJudgeModel)
+		wk.UseKeyResolver(ingest.Rekeyer{Judge: judge})
+		slog.Info("key judge enabled", "url", *reconcileJudgeURL, "model", *reconcileJudgeModel)
+	}
 	// Phase 5: experience memory (T3) + mandatory write-gate. Registers the
 	// distillation stage (D20) and the gated experience tier (Phase-4 seam) and
 	// starts the utility-prune job — all without editing the worker/retriever

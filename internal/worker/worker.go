@@ -102,6 +102,11 @@ type Metrics struct {
 	EventsProcessed atomic.Int64
 	// EventsDeadLettered counts events parked after MaxAttempts.
 	EventsDeadLettered atomic.Int64
+	// KeysRekeyed counts facts the key resolver moved to an existing key
+	// (normalized, judged or resumed); KeyJudgeFailures counts judge calls
+	// that failed and kept the extracted key.
+	KeysRekeyed      atomic.Int64
+	KeyJudgeFailures atomic.Int64
 }
 
 // Stage is a post-write extension of the async pipeline (D20). After an
@@ -136,7 +141,8 @@ type Worker struct {
 	store      Store
 	extractor  ingest.Extractor
 	reconciler ingest.Reconciler
-	embedder   embed.Embedder // optional: nil skips fact embeddings
+	resolver   ingest.KeyResolver // runs before reconcile; see UseKeyResolver
+	embedder   embed.Embedder     // optional: nil skips fact embeddings
 	cfg        Config
 	logger     *slog.Logger
 	stages     []namedStage
@@ -171,8 +177,15 @@ func New(st Store, ex ingest.Extractor, rec ingest.Reconciler, embedder embed.Em
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Worker{store: st, extractor: ex, reconciler: rec, embedder: embedder, cfg: cfg.withDefaults(), logger: logger}
+	// Key normalization (case, punctuation, spacing) is always on; a judge
+	// for paraphrased keys is opt-in through UseKeyResolver.
+	return &Worker{store: st, extractor: ex, reconciler: rec, resolver: ingest.Rekeyer{}, embedder: embedder, cfg: cfg.withDefaults(), logger: logger}
 }
+
+// UseKeyResolver replaces the key resolver that runs before each fact is
+// reconciled (default: ingest.Rekeyer{} without a judge). nil disables key
+// resolution entirely. Call it at wiring time, before Run.
+func (w *Worker) UseKeyResolver(r ingest.KeyResolver) { w.resolver = r }
 
 // Run operates the worker pool until ctx is done: cfg.Workers goroutines,
 // each looping claim → process, sleeping a jittered PollInterval when the
@@ -319,24 +332,33 @@ func (w *Worker) ProcessEvent(ctx context.Context, ev memory.Episodic) error {
 	// decision is carried to the post-write stages rather than discarded.
 	outcomes := make([]ingest.FactOutcome, 0, len(facts))
 	for _, f := range facts {
-		docID := memory.FactDocID(f.ContentKey, f.ValidAt)
-		if done[docID] {
+		// The action id is the doc id of the fact as EXTRACTED: the ledger
+		// records it, so a resume skips a fact that already landed whatever
+		// key the resolver moved it to. Unresolved facts land under it too,
+		// so ledgers written before key resolution still resume.
+		actionID := memory.FactDocID(f.ContentKey, f.ValidAt)
+		if done[actionID] {
 			// Resumed (D13): this action landed on an earlier attempt, so no
 			// reconciliation runs and the original decision is gone. Report it
 			// explicitly rather than leaving a zero-value outcome behind.
-			written[docID] = true
+			written[actionID] = true
 			outcomes = append(outcomes, ingest.FactOutcome{Fact: f, Decision: ingest.OpReplayed})
 			continue
 		}
+		f, err := w.resolveKey(ctx, f, actionID, written)
+		if err != nil {
+			return fmt.Errorf("worker: resolving key of fact %s for %s: %w", actionID, ev.EventID, err)
+		}
+		docID := memory.FactDocID(f.ContentKey, f.ValidAt)
 		outcome, err := w.reconcileFact(ctx, f, docID, written)
 		if err != nil {
 			return fmt.Errorf("worker: reconciling fact %s for %s: %w", docID, ev.EventID, err)
 		}
 		outcomes = append(outcomes, outcome)
-		done[docID] = true
-		state.CompletedActions = append(state.CompletedActions, docID)
+		done[actionID] = true
+		state.CompletedActions = append(state.CompletedActions, actionID)
 		if err := w.store.UpdateLedger(ctx, key, state); err != nil {
-			return fmt.Errorf("worker: recording action %s for %s: %w", docID, ev.EventID, err)
+			return fmt.Errorf("worker: recording action %s for %s: %w", actionID, ev.EventID, err)
 		}
 	}
 
@@ -379,6 +401,31 @@ func (w *Worker) stampFacts(ev memory.Episodic, facts []memory.SemanticFact) {
 		f.ValidAt = f.ValidAt.UTC()
 		f.ContentKey = memory.ContentKey(f.TenantID, f.Subject, f.Predicate, f.Object)
 	}
+}
+
+// resolveKey runs the key resolver against f's candidates and returns f,
+// possibly under an existing key with its content key recomputed. A judge
+// failure keeps the extracted key (the resolver is fail-safe); only a
+// candidate read error fails the event.
+func (w *Worker) resolveKey(ctx context.Context, f memory.SemanticFact, actionID string, written map[string]bool) (memory.SemanticFact, error) {
+	if w.resolver == nil {
+		return f, nil
+	}
+	cands, err := w.candidates(ctx, f, actionID, written)
+	if err != nil {
+		return f, err
+	}
+	resolved, how := w.resolver.Resolve(ctx, f, cands)
+	switch how {
+	case ingest.ResolvedJudgeFailed:
+		w.Metrics.KeyJudgeFailures.Add(1)
+		w.logger.WarnContext(ctx, "key judge failed; keeping the extracted key", "subject", f.Subject, "predicate", f.Predicate)
+	case ingest.ResolvedNormalized, ingest.ResolvedJudged, ingest.ResolvedResumed:
+		w.Metrics.KeysRekeyed.Add(1)
+		w.logger.InfoContext(ctx, "fact rekeyed to an existing key", "how", string(how),
+			"from", f.Subject+" · "+f.Predicate, "to", resolved.Subject+" · "+resolved.Predicate)
+	}
+	return resolved, nil
 }
 
 // maxReconcileAttempts bounds the re-read + re-reconcile loop (D10 step 3)

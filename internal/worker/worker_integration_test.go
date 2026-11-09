@@ -425,3 +425,31 @@ func TestLiveSiblingAndManyValuesStayLive(t *testing.T) {
 		t.Fatalf("after a single-valued update, live = %v, want Reviewed-by replaced by Co-Authored-By", got)
 	}
 }
+
+// TestLiveNormalizedKeySupersedes runs key normalization on the real
+// cluster: "default k" from a later event lands under the existing
+// "default_k" key (recomputed content key and doc id) and supersedes it.
+func TestLiveNormalizedKeySupersedes(t *testing.T) {
+	w, _, s, base, epIdx, semIdx := liveWorker(t, t.Name())
+	ctx := context.Background()
+	for i, ev := range []memory.Episodic{
+		event("ev-norm-a", factLine("svc", "default_k", "5", tv0)),
+		event("ev-norm-b", factLine("svc", "default k", "10", tv1)),
+	} {
+		appendAndRefresh(t, s, base, epIdx, ev)
+		if err := w.ProcessEvent(ctx, ev); err != nil {
+			t.Fatalf("ProcessEvent %d: %v", i, err)
+		}
+		testutil.RefreshIndex(t, base, semIdx)
+	}
+	heads := liveHeads(t, s, base, semIdx, "t1", "svc", "default_k")
+	if len(heads) != 1 || heads[0].Fact.Object != "10" || heads[0].Fact.Supersedes == "" {
+		t.Fatalf("default_k heads = %+v, want one live 10 superseding 5", heads)
+	}
+	if want := memory.FactDocID(memory.ContentKey("t1", "svc", "default_k", "10"), tv1); heads[0].ID != want {
+		t.Fatalf("doc id = %s, want the id of the rekeyed content key %s", heads[0].ID, want)
+	}
+	if spaced := liveHeads(t, s, base, semIdx, "t1", "svc", "default k"); len(spaced) != 0 {
+		t.Fatalf("a copy landed under the paraphrased key: %+v", spaced)
+	}
+}
