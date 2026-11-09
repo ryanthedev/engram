@@ -12,8 +12,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -27,6 +29,14 @@ const maxRequestBytes = 4 << 20 // 4 MiB
 // the shim apart from the stub or a real hosted API.
 type chatRequest struct {
 	Messages []chatMessage `json:"messages"`
+	// ResponseFormat, when it carries a JSON schema, asks for that shape
+	// instead of facts (OpenAI's response_format; engramd's key judge).
+	ResponseFormat *struct {
+		Type       string `json:"type"`
+		JSONSchema struct {
+			Schema json.RawMessage `json:"schema"`
+		} `json:"json_schema"`
+	} `json:"response_format"`
 }
 
 type chatMessage struct {
@@ -122,6 +132,11 @@ func (s *Shim) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.Timeout)
 	defer cancel()
 
+	if rf := req.ResponseFormat; rf != nil && len(rf.JSONSchema.Schema) > 0 && string(rf.JSONSchema.Schema) != "null" {
+		s.handleSchema(ctx, w, systemPrompt, userPrompt, string(rf.JSONSchema.Schema))
+		return
+	}
+
 	start := time.Now()
 	stdout, err := s.Backend.Run(ctx, systemPrompt, userPrompt)
 	var facts []fact
@@ -145,6 +160,41 @@ func (s *Shim) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	resp := chatResponse{
 		Choices: []choice{{Message: chatMessage{Role: "assistant", Content: marshalFacts(facts)}}},
 		Usage:   usage{PromptTokens: len(userPrompt) / 4, CompletionTokens: 24*len(facts) + 8},
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(resp); err != nil {
+		s.logger().Error("engram-extract-shim: encoding response", "err", err)
+	}
+}
+
+// handleSchema answers a request that brought its own JSON schema: the
+// backend enforces that schema and its JSON object is the message content,
+// not parsed as facts. A backend that can't enforce a schema is a 400, and
+// output that isn't a JSON object a 502: never a silently wrong shape.
+func (s *Shim) handleSchema(ctx context.Context, w http.ResponseWriter, systemPrompt, userPrompt, schema string) {
+	sb, ok := s.Backend.(SchemaBackend)
+	if !ok {
+		http.Error(w, "this backend can't enforce response_format", http.StatusBadRequest)
+		return
+	}
+	start := time.Now()
+	out, err := sb.RunSchema(ctx, systemPrompt, userPrompt, schema)
+	content := strings.TrimSpace(stripCodeFences(out))
+	var obj map[string]json.RawMessage
+	if err == nil {
+		if jerr := json.Unmarshal([]byte(content), &obj); jerr != nil {
+			err = fmt.Errorf("%w: output isn't a JSON object", ErrUnparseable)
+		}
+	}
+	if err != nil {
+		s.logger().Error("engram-extract-shim: schema call failed", "err", err, "duration", time.Since(start).Round(time.Millisecond))
+		http.Error(w, "backend unavailable", http.StatusBadGateway)
+		return
+	}
+	s.logger().Info("engram-extract-shim: schema call", "duration", time.Since(start).Round(time.Millisecond), "prompt_bytes", len(userPrompt))
+	resp := chatResponse{
+		Choices: []choice{{Message: chatMessage{Role: "assistant", Content: content}}},
+		Usage:   usage{PromptTokens: len(userPrompt) / 4, CompletionTokens: len(content) / 4},
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(resp); err != nil {

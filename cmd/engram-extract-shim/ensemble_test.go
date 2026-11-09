@@ -174,7 +174,7 @@ func TestNewBackend_Ensemble_ModelFlagAppliesToCandidatesNotJudge(t *testing.T) 
 // args; the system prompt explicitly forbids CLAUDE.md/config leakage.
 func TestDW_1_2_JudgeArgvIsClaudeSonnetWithStrictSystemPrompt(t *testing.T) {
 	userContent := assembleJudgeUserContent("", "source text", candidateResult{source: "agy"}, candidateResult{source: "codex"})
-	args := claudeBackend{Model: judgeModel}.args(judgeSystemPrompt, userContent)
+	args := claudeBackend{Model: judgeModel}.args(judgeSystemPrompt, userContent, factsSchema)
 
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "--model") || !strings.Contains(joined, judgeModel) {
@@ -485,7 +485,7 @@ func TestDW_1_6_DirtyTextReachesAllThreeBackendsInert(t *testing.T) {
 	// Re-verify through the real claude argv builder: the assembled prompt
 	// (carrying the dirty text as a substring) must still land as exactly
 	// one opaque argv element when built the way the real judge would.
-	args := claudeBackend{Model: judgeModel}.args(judgeSystemPrompt, judgeSawUser)
+	args := claudeBackend{Model: judgeModel}.args(judgeSystemPrompt, judgeSawUser, factsSchema)
 	assertOpaqueSubstringInOneArg(t, args, dirtyEventText)
 }
 

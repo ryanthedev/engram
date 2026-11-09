@@ -50,6 +50,14 @@ type Backend interface {
 	Run(ctx context.Context, systemPrompt, userPrompt string) (string, error)
 }
 
+// SchemaBackend is a Backend that can enforce a caller's JSON schema instead
+// of factsSchema, so a judge (engramd's key judge) can run through the same
+// CLIs. Run is RunSchema with factsSchema.
+type SchemaBackend interface {
+	Backend
+	RunSchema(ctx context.Context, systemPrompt, userPrompt, schema string) (string, error)
+}
+
 // newBackend constructs the named Backend. model, when empty, falls back to
 // the backend's built-in cheap-model default. Unknown names fail fast at
 // startup (a bad -backend flag is a configuration bug, not a runtime
@@ -153,17 +161,21 @@ type agyBackend struct {
 // Run so DW-1.4 (event text passed inert) can be verified structurally —
 // asserting the dirty text lands as one opaque slice element — without
 // shelling out to the real agy binary.
-func (b agyBackend) args(systemPrompt, userPrompt string) []string {
+func (b agyBackend) args(systemPrompt, userPrompt, schema string) []string {
 	model := b.Model
 	if model == "" {
 		model = defaultAgyModel
 	}
 	return []string{"-p", combinePrompt(systemPrompt, userPrompt), "--model", model,
-		"--sandbox", "--disable-slash-commands", "--json-schema", factsSchema, "--output-format", "json"}
+		"--sandbox", "--disable-slash-commands", "--json-schema", schema, "--output-format", "json"}
 }
 
 func (b agyBackend) Run(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
-	out, err := runProcess(ctx, "agy", b.args(systemPrompt, userPrompt))
+	return b.RunSchema(ctx, systemPrompt, userPrompt, factsSchema)
+}
+
+func (b agyBackend) RunSchema(ctx context.Context, systemPrompt, userPrompt, schema string) (string, error) {
+	out, err := runProcess(ctx, "agy", b.args(systemPrompt, userPrompt, schema))
 	if err != nil {
 		return "", err
 	}
@@ -201,6 +213,10 @@ func (b codexBackend) args(systemPrompt, userPrompt, schemaPath, outPath string)
 }
 
 func (b codexBackend) Run(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
+	return b.RunSchema(ctx, systemPrompt, userPrompt, factsSchema)
+}
+
+func (b codexBackend) RunSchema(ctx context.Context, systemPrompt, userPrompt, schema string) (string, error) {
 	dir, err := os.MkdirTemp("", "engram-extract-shim-codex-*")
 	if err != nil {
 		return "", fmt.Errorf("%w: creating codex temp dir: %v", ErrBackendUnavailable, err)
@@ -208,7 +224,7 @@ func (b codexBackend) Run(ctx context.Context, systemPrompt, userPrompt string) 
 	defer os.RemoveAll(dir)
 	schemaPath := filepath.Join(dir, "schema.json")
 	outPath := filepath.Join(dir, "out.json")
-	if err := os.WriteFile(schemaPath, []byte(factsSchema), 0o600); err != nil {
+	if err := os.WriteFile(schemaPath, []byte(schema), 0o600); err != nil {
 		return "", fmt.Errorf("%w: writing codex schema file: %v", ErrBackendUnavailable, err)
 	}
 
@@ -241,18 +257,22 @@ var claudeIsolationArgs = []string{"--tools", "", "--strict-mcp-config", "--sett
 // for the same reason as agyBackend.args. claude is the only backend with a
 // true system/user split (--system-prompt), so systemPrompt and userPrompt
 // are each their own argv element rather than combined.
-func (b claudeBackend) args(systemPrompt, userPrompt string) []string {
+func (b claudeBackend) args(systemPrompt, userPrompt, schema string) []string {
 	model := b.Model
 	if model == "" {
 		model = defaultClaudeModel
 	}
 	args := []string{"-p", userPrompt, "--system-prompt", systemPrompt, "--model", model, "--effort", defaultClaudeEffort}
 	args = append(args, claudeIsolationArgs...)
-	return append(args, "--json-schema", factsSchema, "--output-format", "json")
+	return append(args, "--json-schema", schema, "--output-format", "json")
 }
 
 func (b claudeBackend) Run(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
-	out, err := runProcess(ctx, "claude", b.args(systemPrompt, userPrompt))
+	return b.RunSchema(ctx, systemPrompt, userPrompt, factsSchema)
+}
+
+func (b claudeBackend) RunSchema(ctx context.Context, systemPrompt, userPrompt, schema string) (string, error) {
+	out, err := runProcess(ctx, "claude", b.args(systemPrompt, userPrompt, schema))
 	if err != nil {
 		return "", err
 	}
