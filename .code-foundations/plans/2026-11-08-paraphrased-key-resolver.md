@@ -83,3 +83,16 @@ Replay of the read-only snapshot (6,212 facts) through the real `Rekeyer` and `R
 **Cost:** the judge was asked about 1,190 questions across 6,212 facts, about one call per five facts, at ~5–8 s each (Sonnet through the CLI shim). Answering all of them took ~9 minutes with 8 in parallel.
 
 **Recommendation:** leave the judge off. At roughly one wrong merge in ten it would retire ~10 true facts per ~6,000 to fix ~90 stale ones. Before enabling it, tighten the gate (e.g. require the two predicates to share a word, or ask for the judge's confidence and act only on high) and re-measure against the cached answers.
+
+## Gate (2026-11-08, follow-up)
+
+`Rekeyer.MinPredicateOverlap` (engramd `-reconcile-judge-min-overlap`, default 0.25; only applies with the judge on, and the judge stays off by default). The judge is asked only if some option's predicate shares at least that fraction of content words with the fact's (Jaccard; stop words and a plural "s" dropped), and a pick below the bar is ignored. The options sent are unchanged, so cached answers stay valid.
+
+Re-measured from cached answers only (no new Sonnet calls; 14 questions the gate newly raised were counted as "none", so the gated numbers are a slight lower bound):
+
+| | Updates | Judged rekeys | Judge calls | Correct / borderline / wrong |
+|---|---|---|---|---|
+| Judge, no gate | 147 | 99 | 1,180 | 75 / 14 / 10 (76–90%) |
+| Judge, overlap ≥ 0.25 | 101 | 46 | 171 | 41 / 5 / 0 (89–100%) |
+
+Caveat: the 0.25 threshold was chosen on these same 99 labeled rekeys, so 0 wrong is optimistic. Before enabling, measure on facts written after 2026-11-08.

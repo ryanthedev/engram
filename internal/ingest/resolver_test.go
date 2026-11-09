@@ -204,3 +204,42 @@ func TestRekeyerNormalizationKeepsMeaningfulCharacters(t *testing.T) {
 		t.Fatalf("got %s (%s), want Über Tool|Default-Mode normalized", keyOf(got), res)
 	}
 }
+
+// TestRekeyerPredicateOverlapGate: with MinPredicateOverlap set, the judge
+// is asked only when some option's predicate shares enough words with the
+// fact's, and a pick below the bar is ignored. Measured 2026-11-08: the
+// judge's clear errors shared one weak word at most (non_residual_bit_cost
+// vs tail_bit_allocation).
+func TestRekeyerPredicateOverlapGate(t *testing.T) {
+	cands := func(preds ...string) []ingest.Candidate {
+		var out []ingest.Candidate
+		for i, p := range preds {
+			out = append(out, live(p, from(fact("svc", p, "v"+string(rune('0'+i)), t0), "e"+string(rune('a'+i)), "v3")))
+		}
+		return out
+	}
+	t.Run("no option overlaps: the judge isn't asked", func(t *testing.T) {
+		j := &stubJudge{pick: 0}
+		in := from(fact("svc", "non_residual_bit_cost", "7 kB", t1), "e9", "v3")
+		got, _ := ingest.Rekeyer{Judge: j, MinPredicateOverlap: 0.25}.Resolve(context.Background(), in, cands("tail_bit_allocation"))
+		if j.calls != 0 || keyOf(got) != keyOf(in) {
+			t.Fatalf("judge calls %d, key %s; want 0 and unchanged", j.calls, keyOf(got))
+		}
+	})
+	t.Run("a pick below the bar is ignored", func(t *testing.T) {
+		j := &stubJudge{pick: 1} // the weak option
+		in := from(fact("svc", "deployed_revision", "abc", t1), "e9", "v3")
+		got, _ := ingest.Rekeyer{Judge: j, MinPredicateOverlap: 0.25}.Resolve(context.Background(), in, cands("deployed_version", "build_metadata"))
+		if j.calls != 1 || keyOf(got) != keyOf(in) {
+			t.Fatalf("judge calls %d, key %s; want 1 call and the key unchanged", j.calls, keyOf(got))
+		}
+	})
+	t.Run("a pick above the bar rekeys", func(t *testing.T) {
+		j := &stubJudge{pick: 0}
+		in := from(fact("svc", "deployed_revision", "abc", t1), "e9", "v3")
+		got, res := ingest.Rekeyer{Judge: j, MinPredicateOverlap: 0.25}.Resolve(context.Background(), in, cands("deployed_version", "build_metadata"))
+		if keyOf(got) != "svc|deployed_version" || res != ingest.ResolvedJudged {
+			t.Fatalf("got %s (%s), want svc|deployed_version judged", keyOf(got), res)
+		}
+	})
+}

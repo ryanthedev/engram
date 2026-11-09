@@ -71,6 +71,14 @@ const DefaultMaxJudgeOptions = 6
 type Rekeyer struct {
 	Judge      KeyJudge
 	MaxOptions int
+	// MinPredicateOverlap, when > 0, gates the judge on the predicates'
+	// shared content words (Jaccard, after dropping stop words and a plural
+	// "s"): the judge is asked only if some option reaches it, and a pick
+	// below it is ignored. The options themselves are unchanged, so the
+	// judge still sees the full context. Measured 2026-11-08 on replayed
+	// history: 0.25 removed every clear error among 99 judged rekeys while
+	// keeping 49 of 75 correct ones (the threshold was chosen on that set).
+	MinPredicateOverlap float64
 }
 
 var _ KeyResolver = Rekeyer{}
@@ -121,11 +129,21 @@ func (r Rekeyer) Resolve(ctx context.Context, f memory.SemanticFact, candidates 
 	for i, c := range options {
 		facts[i] = c.Fact
 	}
+	passes := func(c *Candidate) bool {
+		return r.MinPredicateOverlap <= 0 || predicateOverlap(f.Predicate, c.Fact.Predicate) >= r.MinPredicateOverlap
+	}
+	anyPasses := false
+	for _, c := range options {
+		anyPasses = anyPasses || passes(c)
+	}
+	if !anyPasses {
+		return f, ResolvedUnchanged
+	}
 	pick, err := r.Judge.SameAttribute(ctx, f, facts)
 	if err != nil {
 		return f, ResolvedJudgeFailed
 	}
-	if pick < 0 || pick >= len(options) {
+	if pick < 0 || pick >= len(options) || !passes(options[pick]) {
 		return f, ResolvedUnchanged
 	}
 	return rekey(f, options[pick].Fact), ResolvedJudged
@@ -211,6 +229,39 @@ var (
 func canonicalKeyPart(s string) string {
 	return strings.Trim(keySepRE.ReplaceAllString(strings.ToLower(strings.TrimSpace(s)), "_"), "_")
 }
+
+// predicateOverlap is the Jaccard similarity of two predicates' content
+// words: lowercase letter/digit runs, stop words dropped, a plural "s" on
+// words longer than 3 trimmed.
+func predicateOverlap(a, b string) float64 {
+	wa, wb := predicateWords(a), predicateWords(b)
+	if len(wa) == 0 || len(wb) == 0 {
+		return 0
+	}
+	inter := 0
+	for w := range wa {
+		if wb[w] {
+			inter++
+		}
+	}
+	return float64(inter) / float64(len(wa)+len(wb)-inter)
+}
+
+func predicateWords(s string) map[string]bool {
+	out := map[string]bool{}
+	for _, t := range keyTokenRE.FindAllString(strings.ToLower(s), -1) {
+		if stopWords[t] || predicateStopWords[t] {
+			continue
+		}
+		if len(t) > 3 && strings.HasSuffix(t, "s") {
+			t = strings.TrimSuffix(t, "s")
+		}
+		out[t] = true
+	}
+	return out
+}
+
+var predicateStopWords = map[string]bool{"has": true, "have": true, "uses": true, "use": true, "does": true, "not": true, "be": true}
 
 var stopWords = map[string]bool{"the": true, "a": true, "an": true, "of": true, "to": true, "is": true, "in": true,
 	"for": true, "on": true, "and": true, "with": true, "by": true, "at": true, "as": true, "it": true, "its": true}

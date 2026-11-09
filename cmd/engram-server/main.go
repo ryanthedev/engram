@@ -78,6 +78,7 @@ func main() {
 	pruneInterval := flag.Duration("prune-interval", 5*time.Minute, "experience utility-prune cadence")
 	reconcileJudgeURL := flag.String("reconcile-judge-url", "", "OpenAI-compatible endpoint for the key judge that lets a paraphrased key (e.g. install_path vs located_at) join an existing key and supersede it; empty keeps exact-and-normalized key matching only (fail-safe: any judge failure keeps the extracted key)")
 	reconcileJudgeModel := flag.String("reconcile-judge-model", "gpt-4o-mini", "key judge model id")
+	reconcileJudgeOverlap := flag.Float64("reconcile-judge-min-overlap", 0.25, "with the key judge on, act only when the two predicates share at least this fraction of their content words (Jaccard; 0 disables the gate)")
 	reconcileJudgeTimeout := flag.Duration("reconcile-judge-timeout", 60*time.Second, "per-call timeout for the key judge (a CLI-backed shim takes several seconds)")
 	graphJudgeURL := flag.String("graph-judge-url", "", "OpenAI-compatible dedup tie-break judge endpoint; empty uses the deterministic rule judge (fail-safe either way)")
 	graphJudgeModel := flag.String("graph-judge-model", "gpt-4o-mini", "graph dedup judge model id")
@@ -181,8 +182,8 @@ func main() {
 	}, slog.Default())
 	if *reconcileJudgeURL != "" {
 		judge := ingest.NewHTTPKeyJudge(&http.Client{Timeout: *reconcileJudgeTimeout}, *reconcileJudgeURL, *reconcileJudgeModel)
-		wk.UseKeyResolver(ingest.Rekeyer{Judge: judge})
-		slog.Info("key judge enabled", "url", *reconcileJudgeURL, "model", *reconcileJudgeModel)
+		wk.UseKeyResolver(ingest.Rekeyer{Judge: judge, MinPredicateOverlap: *reconcileJudgeOverlap})
+		slog.Info("key judge enabled", "url", *reconcileJudgeURL, "model", *reconcileJudgeModel, "min_overlap", *reconcileJudgeOverlap)
 	}
 	// Phase 5: experience memory (T3) + mandatory write-gate. Registers the
 	// distillation stage (D20) and the gated experience tier (Phase-4 seam) and
