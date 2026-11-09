@@ -176,3 +176,31 @@ func TestRekeyerCapsAndDedupesOptions(t *testing.T) {
 		t.Fatalf("first option = %+v, want the phase head sharing the most words (shipped)", j.options[0])
 	}
 }
+
+// TestRekeyerNormalizationKeepsMeaningfulCharacters: normalization folds
+// only case, whitespace, '_' and '-'. Keys that differ in any other
+// character (non-ASCII text, "C++" vs "C", punctuation) are different keys,
+// and a key that folds to nothing never matches.
+func TestRekeyerNormalizationKeepsMeaningfulCharacters(t *testing.T) {
+	for name, tc := range map[string]struct{ cand, in [2]string }{
+		"different non-ASCII predicates": {[2]string{"用户", "首选编辑器"}, [2]string{"用户", "默认外壳"}},
+		"C++ is not C":                   {[2]string{"lang", "C"}, [2]string{"lang", "C++"}},
+		"punctuation-only keys":          {[2]string{"svc", "?!"}, [2]string{"svc", "…"}},
+		"dotted versus plain":            {[2]string{"svc", "v1.2"}, [2]string{"svc", "v12"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cand := from(fact(tc.cand[0], tc.cand[1], "a", t0), "e1", "v3")
+			in := from(fact(tc.in[0], tc.in[1], "b", t1), "e2", "v3")
+			got, res := ingest.Rekeyer{}.Resolve(context.Background(), in, []ingest.Candidate{live("c1", cand)})
+			if keyOf(got) != keyOf(in) || res != ingest.ResolvedUnchanged {
+				t.Fatalf("got %s (%s), want %s unchanged", keyOf(got), res, keyOf(in))
+			}
+		})
+	}
+	// Non-ASCII keys still fold case and separators.
+	cand := from(fact("Über Tool", "Default-Mode", "a", t0), "e1", "v3")
+	in := from(fact("über tool", "default mode", "b", t1), "e2", "v3")
+	if got, res := (ingest.Rekeyer{}).Resolve(context.Background(), in, []ingest.Candidate{live("c1", cand)}); res != ingest.ResolvedNormalized || keyOf(got) != "Über Tool|Default-Mode" {
+		t.Fatalf("got %s (%s), want Über Tool|Default-Mode normalized", keyOf(got), res)
+	}
+}

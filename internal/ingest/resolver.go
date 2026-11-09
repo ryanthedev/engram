@@ -90,6 +90,9 @@ func (r Rekeyer) Resolve(ctx context.Context, f memory.SemanticFact, candidates 
 	}
 
 	subj, pred := canonicalKeyPart(f.Subject), canonicalKeyPart(f.Predicate)
+	if subj == "" || pred == "" {
+		return f, ResolvedUnchanged // nothing meaningful to match on
+	}
 	var norm *Candidate
 	for _, c := range pool {
 		if canonicalKeyPart(c.Fact.Subject) == subj && canonicalKeyPart(c.Fact.Predicate) == pred && laterHead(c, norm) {
@@ -195,12 +198,18 @@ func sharesSource(a, b memory.SemanticFact) bool {
 	return false
 }
 
-var keyTokenRE = regexp.MustCompile(`[a-z0-9]+`)
+var (
+	keySepRE   = regexp.MustCompile(`[\s_-]+`)
+	keyTokenRE = regexp.MustCompile(`[\p{L}\p{N}]+`)
+)
 
-// canonicalKeyPart folds case, punctuation and spacing: "Located At" and
-// "located_at" both become "located_at".
+// canonicalKeyPart folds only case, whitespace, '_' and '-': "Located At" and
+// "located_at" both become "located_at". Every other character is kept, so
+// keys that differ in non-ASCII text, symbols ("C++" vs "C") or punctuation
+// stay different keys. A key that folds to nothing returns "" and never
+// matches (see Resolve).
 func canonicalKeyPart(s string) string {
-	return strings.Join(keyTokenRE.FindAllString(strings.ToLower(s), -1), "_")
+	return strings.Trim(keySepRE.ReplaceAllString(strings.ToLower(strings.TrimSpace(s)), "_"), "_")
 }
 
 var stopWords = map[string]bool{"the": true, "a": true, "an": true, "of": true, "to": true, "is": true, "in": true,
