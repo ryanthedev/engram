@@ -1,0 +1,21 @@
+# Floor repository policy for engram
+auto_push = true
+agent_timeout_ms = 600000
+
+[oracle]
+# Checks run on the build Mac (SSH alias `mini`) in a checkout it keeps, or here when its line is full.
+host = "mini"
+workspace = "persistent"
+overflow = "local"
+verify = "go test ./..."
+tier = "T0"
+
+[worktree]
+copy = []
+shared_caches = []
+siblings = []
+
+[standards]
+architecture = "existing"
+strict_types = true
+require_tests = true
